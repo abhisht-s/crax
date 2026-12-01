@@ -335,6 +335,32 @@ def is_chat_row(node: AXNodeData) -> bool:
     )
 
 
+def chat_row_title(node: AXNodeData) -> str:
+    """The one identity rule for a sidebar chat row, shared by navigation and the destination gate.
+
+    The row's identity is its ``AXTitle``, and only when ``AXDescription`` is empty
+    or equal to it. A row whose title and description disagree has no identity
+    (returns ``""``), so it can never match a bound chat. Both sides must use this
+    so the navigator can't call a row "already open" while the gate reads it as
+    another chat.
+    """
+
+    title = node.title.strip() if isinstance(node.title, str) else ""
+    description = node.description.strip() if isinstance(node.description, str) else ""
+    if not title:
+        return ""
+    if description and description != title:
+        return ""
+    return title
+
+
+def chat_row_matches(node: AXNodeData, chat: str) -> bool:
+    """True only when the row's identity (see :func:`chat_row_title`) is exactly ``chat``."""
+
+    chat = chat.strip() if isinstance(chat, str) else ""
+    return bool(chat) and chat_row_title(node) == chat
+
+
 def _project_view(sidebar: AXNodeData, project: str, chat: str) -> tuple[_SidebarView, tuple[str, str] | None]:
     found = find_projects_section(sidebar)
     if found is None:
@@ -355,7 +381,7 @@ def _project_view(sidebar: AXNodeData, project: str, chat: str) -> tuple[_Sideba
     chat_rows: tuple[AXNodeData, ...] = ()
     chats_show_more = None
     if len(chat_lists) == 1:
-        chat_rows = tuple(node for node in chat_lists[0].iter() if node.has_label(chat) and is_chat_row(node))
+        chat_rows = tuple(node for node in chat_lists[0].iter() if chat_row_matches(node, chat) and is_chat_row(node))
         chats_show_more = _last_show_more(chat_lists[0])
     projects_show_more = _projects_show_more(section)
     return (

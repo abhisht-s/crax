@@ -152,6 +152,60 @@ class GateWithNewAppAdapterTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.reason_code, "chat_not_active")
 
+    @staticmethod
+    def _dec_2026_banner(h: Harness, title_text: str | None) -> None:
+        """Title bar as read live on 2026-12-01: plain-text title + "Chat actions" menu."""
+        children = [
+            Node("AXButton", AXTitle="Hide sidebar", AXDescription="Hide sidebar"),
+            Node("AXButton", AXTitle="Back", AXDescription="Back"),
+            Node("AXImage", AXTitle="Project: <project>", AXDescription="Project: <project>"),
+        ]
+        if title_text is not None:
+            children.append(Node("AXStaticText", AXValue=title_text))
+        children += [
+            Node("AXPopUpButton", AXTitle="Chat actions", AXDescription="Chat actions"),
+            Node("AXButton", AXTitle="Share", AXDescription="Share"),
+        ]
+        h.tree.banner.children[:] = children
+
+    def test_dec_2026_title_bar_with_chat_actions_menu_passes(self) -> None:
+        # Regression for run 724c6d38: "Chat actions" was read as another chat's title.
+        h = Harness()
+        self._dec_2026_banner(h, "<chat 1>")
+
+        result, _ = h.gate()
+
+        self.assertTrue(result.ok, result.reason_code)
+        self.assertEqual(result.evidence_summary.matching_conversation_header_candidate_count, 1)
+        self.assertFalse(result.evidence_summary.contradiction_present)
+
+    def test_dec_2026_title_bar_without_title_text_fails_closed(self) -> None:
+        h = Harness()
+        self._dec_2026_banner(h, None)
+
+        result, _ = h.gate()
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason_code, "chat_identity_unconfirmed")
+
+    def test_dec_2026_title_bar_text_naming_another_chat_fails_closed(self) -> None:
+        h = Harness()
+        self._dec_2026_banner(h, "<chat 2>")
+
+        result, _ = h.gate()
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason_code, "chat_identity_unconfirmed")
+
+    def test_title_button_and_title_text_together_are_not_ambiguous(self) -> None:
+        h = Harness()
+        h.tree.banner.children.append(Node("AXStaticText", AXValue="<chat 1>"))
+
+        result, _ = h.gate()
+
+        self.assertTrue(result.ok, result.reason_code)
+        self.assertEqual(result.evidence_summary.conversation_header_candidate_count, 1)
+
     def test_window_title_disagreeing_is_uncertain(self) -> None:
         h = Harness()
         h.tree.window.attrs["AXTitle"] = "<something else>"

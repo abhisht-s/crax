@@ -187,6 +187,36 @@ class CaptureTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         self.assertEqual(result.reply_text, "v3")
 
+    def test_dec_2026_footer_with_feedback_button_is_finished(self) -> None:
+        # Regression for run 87276809: "Rate response" became AXPopUpButton "Feedback",
+        # so footer_complete never turned true and capture waited until cancelled.
+        h = Harness(user_turn(MARKER) + reply_parts(prompt_body(), finished=False))
+        h.tree.turn_list.children.extend(
+            [
+                labelled("AXButton", "Copy"),
+                labelled("AXPopUpButton", "Feedback"),
+                Node("AXCheckBox", AXTitle="Read aloud", AXDescription="Read aloud"),
+                labelled("AXButton", "Share"),
+                Node("AXCheckBox", AXTitle="Add to project sources", AXDescription="Add to project sources"),
+                labelled("AXPopUpButton", "More actions"),
+            ]
+        )
+
+        result = h.capture(timeout_seconds=5.0)
+
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.outcome, OUTCOME_COMPLETE_WITH_PROMPT)
+        self.assertTrue(result.last_state["footer_complete"])
+
+    def test_footer_with_copy_but_no_rating_control_is_not_finished(self) -> None:
+        h = Harness(user_turn(MARKER) + reply_parts(prompt_body(), finished=False))
+        h.tree.turn_list.children.extend([labelled("AXButton", "Copy"), labelled("AXButton", "Share")])
+
+        result = h.capture(timeout_seconds=5.0)
+
+        self.assertEqual(result.reason_code, REASON_TIMEOUT)
+        self.assertFalse(result.last_state["footer_complete"])
+
     def test_reply_without_footer_is_not_finished(self) -> None:
         h = Harness(user_turn(MARKER) + reply_parts(prompt_body(), finished=False))
 

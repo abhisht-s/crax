@@ -68,6 +68,8 @@ COPY_MESSAGE = Label("Copy message")
 READ_ALOUD = Label("Read aloud", "chatgptConversations.composer.readAloud.title")
 REGENERATE = Label("Regenerate response", "chatgptConversations.regenerate.label")
 RATE_RESPONSE = Label("Rate response")
+# 2026-12-01 build: the rating control is an AXPopUpButton "Feedback" (replaces "Rate response").
+FEEDBACK = Label("Feedback")
 
 # --- status ------------------------------------------------------------------------
 RESPONDING = Label("ChatGPT is responding", "chatgptConversations.loadingMessage")

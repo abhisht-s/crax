@@ -50,6 +50,7 @@ from agent.new_chatgpt_app import (
 )
 from agent.new_chatgpt_navigation import (
     ARIA_CURRENT_PAGE,
+    chat_row_title,
     find_projects_section,
     is_chat_row,
     is_project_row,
@@ -61,7 +62,12 @@ DEFAULT_STABILITY_READS = 2
 DEFAULT_STABILITY_INTERVAL_SECONDS = 0.2
 
 # Title-bar buttons that are never the conversation title.
-_BANNER_CONTROL_LABELS = frozenset({"Back", "Forward", "Hide sidebar", "Show sidebar", "Share", "More", "New tab", "Toggle pinned summary"})
+# "Chat actions": the 2026-12-01 build puts the chat's menu button in the title bar
+# (the title itself is plain text there), so it must not be read as a chat title.
+_BANNER_CONTROL_LABELS = frozenset(
+    {"Back", "Forward", "Hide sidebar", "Show sidebar", "Share", "More", "New tab", "Toggle pinned summary", "Chat actions"}
+)
+_BANNER_BUTTON_ROLES = ("AXPopUpButton", "AXButton")
 
 
 @dataclass(frozen=True)
@@ -274,12 +280,13 @@ def _sidebar_evidence(
     chat_candidates: tuple[DestinationEvidenceCandidate, ...] = ()
     if len(active_projects) == 1 and len(lists.get(active_projects[0], [])) == 1:
         chat_list = lists[active_projects[0]][0]
+        # Same row-identity rule as the navigator (chat_row_title), so the two can't disagree.
         chat_candidates = tuple(
             DestinationEvidenceCandidate(
-                title=row.label,
+                title=chat_row_title(row),
                 active=row.aria_current == ARIA_CURRENT_PAGE,
                 selected=row.aria_current == ARIA_CURRENT_PAGE,
-                identity_confirmed=row.aria_current == ARIA_CURRENT_PAGE and bool(web_title) and row.label == web_title,
+                identity_confirmed=row.aria_current == ARIA_CURRENT_PAGE and bool(web_title) and chat_row_title(row) == web_title,
                 actionable_destination_evidence=True,
             )
             for row in chat_list.iter()
@@ -292,8 +299,15 @@ def _banner_evidence(
     banner: AXNodeData, web_title: str, window_title: str
 ) -> tuple[tuple[DestinationEvidenceCandidate, ...], list[str]]:
     headers = []
+    title_text_node: AXNodeData | None = None
     for node in banner.iter():
-        if node.role not in ("AXPopUpButton", "AXButton") or not node.label or node.label in _BANNER_CONTROL_LABELS:
+        if node.role not in _BANNER_BUTTON_ROLES:
+            # 2026-12-01 build: the title is plain text (no button). Remember the
+            # first non-button, non-image node whose text is exactly the open chat.
+            if title_text_node is None and node.role != "AXImage" and _node_text_equals(node, web_title):
+                title_text_node = node
+            continue
+        if not node.label or node.label in _BANNER_CONTROL_LABELS:
             continue
         # 2026-11-20 build: the title is an AXPopUpButton. 2026-11-18 build: an
         # AXButton next to "Project: <name>". Accept either, only when it names the open chat.
@@ -309,12 +323,33 @@ def _banner_evidence(
                 actionable_destination_evidence=True,
             )
         )
+    # Only when no title button exists, so a title shown both ways is never
+    # counted twice (which the gate would read as ambiguous).
+    if not headers and title_text_node is not None:
+        headers.append(
+            DestinationEvidenceCandidate(
+                title=web_title,
+                active=True,
+                selected=False,
+                identity_confirmed=not window_title or window_title == web_title,
+                actionable_destination_evidence=True,
+            )
+        )
     projects = [
         name
         for node in banner.iter()
         if node.role == "AXImage" and (name := labels.BANNER_PROJECT.parse(node.label))
     ]
     return tuple(headers), projects
+
+
+def _node_text_equals(node: AXNodeData, text: str) -> bool:
+    if not text:
+        return False
+    for value in (node.title, node.description, node.text_value):
+        if isinstance(value, str) and value.strip() == text:
+            return True
+    return False
 
 
 if __name__ == "__main__":  # pragma: no cover - read-only live check, run only when asked

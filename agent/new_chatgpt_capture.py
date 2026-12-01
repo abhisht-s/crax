@@ -19,7 +19,7 @@ the anchor turn is not in the tree.
    - text inside buttons ("Worked for 1m 37s", "Copy") is skipped.
    Nothing is trimmed or de-duplicated inside a block.
 5. Finished = no "Stop" next to the composer, the reply footer has "Copy" and
-   "Rate response", and the reply text was identical for N polls in a row.
+   "Rate response" (or "Feedback" in the 2026-12-01 build), and the reply text was identical for N polls in a row.
 6. The text then goes to the existing ``extract_next_codex_prompt_from_text``.
    A finished reply without a prompt ends the capture
    (``completed_without_prompt``); the loop no longer waits forever.
@@ -75,6 +75,7 @@ FOOTER_LABELS = frozenset(
         labels.READ_ALOUD.text,
         labels.REGENERATE.text,
         labels.RATE_RESPONSE.text,
+        labels.FEEDBACK.text,
         "More actions",
     }
 )
@@ -176,7 +177,9 @@ class ReplyObservation:
 
     @property
     def footer_complete(self) -> bool:
-        return labels.COPY_RESPONSE.text in self.footer_labels and labels.RATE_RESPONSE.text in self.footer_labels
+        # "Rate response" (2026-11-20 build) or "Feedback" (2026-12-01 build).
+        rated = labels.RATE_RESPONSE.text in self.footer_labels or labels.FEEDBACK.text in self.footer_labels
+        return labels.COPY_RESPONSE.text in self.footer_labels and rated
 
 
 def split_reply(turn: Turn) -> tuple[tuple[AXNodeData, ...], tuple[str, ...]]:
