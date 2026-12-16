@@ -211,6 +211,16 @@ class ClassicServicesOnTheNewAppTests(unittest.TestCase):
         self.assertEqual(ledger.types()[-1], "gpt_feedback_submission_verified")
         self.assertEqual(len([e for e in ledger.types() if e == "gpt_feedback_generated"]), 1)
 
+    def test_composer_that_reads_back_late_is_still_sent(self) -> None:
+        # Live 2026-12-16 (26.1212): AXValue returned the old text right after the set.
+        app = FakeNewApp(value_after_ticks=2)
+        ledger = Ledger()
+
+        submitted = app.submit(ledger)
+
+        self.assertTrue(submitted.ok, submitted.reason_code)
+        self.assertEqual(len([c for c in app.backend.set_calls if c[1] == "AXValue"]), 1)
+
     def test_reply_without_prompt_stops_the_session_with_the_classic_code(self) -> None:
         app = FakeNewApp()
         ledger = Ledger()
@@ -316,6 +326,7 @@ class NavigationMappingTests(unittest.TestCase):
         r = self.nav(NavigationResult(ok=False, reason_code="new_chatgpt_nav_chat_not_found", error="no chat"))
         self.assertFalse(r.ok)
         self.assertEqual(r.reason_code, "destination_navigation_action_not_performed")
+        self.assertTrue(r.navigation_action_diagnostics["navigator_reason_code"].startswith("new_chatgpt_nav_"))
         self.assertIn("new_chatgpt_nav_chat_not_found", r.error_message)
 
 

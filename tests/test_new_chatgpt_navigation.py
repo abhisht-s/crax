@@ -261,6 +261,55 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class Dec2026SidebarTests(unittest.TestCase):
+    """26.1212 sidebar (read live 2026-12-16). Run 18ebbd10 failed 135 times on it."""
+
+    def test_opens_the_chat_and_confirms(self) -> None:
+        _tree, backend = setup(two_projects(dec_2026_layout=True))
+        result = navigate(backend)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.outcome, "opened")
+        self.assertEqual((result.project_row_count, result.chat_row_count), (1, 1))
+
+    def test_already_open_chat_is_not_pressed(self) -> None:
+        model = SidebarModel(
+            [FakeProject("<project>", ["<chat 0>"])], current=("<project>", "<chat 0>"), recents=["<chat 0>"], dec_2026_layout=True
+        )
+        _tree, backend = setup(model)
+        result = navigate(backend, chat="<chat 0>")
+        self.assertEqual(result.outcome, "already_open", result.error)
+        self.assertEqual(pressed_labels(backend), [])
+
+    def test_collapsed_section_and_project_are_expanded_first(self) -> None:
+        model = SidebarModel([FakeProject("<project>", ["<chat 2>"], expanded=False)], section_expanded=False, dec_2026_layout=True)
+        _tree, backend = setup(model)
+        result = navigate(backend)
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.presses, ["projects_section", "project", "chat"])
+
+    def test_pinned_project_copy_is_ignored(self) -> None:
+        model = SidebarModel([FakeProject("<other>", ["<chat 2>"])], pinned_projects=["<project>"], dec_2026_layout=True)
+        _tree, backend = setup(model)
+        result = navigate(backend)
+        self.assertEqual(result.reason_code, "new_chatgpt_nav_project_not_found")
+        self.assertEqual(pressed_labels(backend), [])
+
+    def test_chat_called_projects_is_not_the_section_header(self) -> None:
+        model = two_projects(dec_2026_layout=True)
+        model.recents = ["Projects"]
+        _tree, backend = setup(model)
+        result = navigate(backend)
+        self.assertTrue(result.ok, result.error)
+
+    def test_section_that_also_holds_other_sections_fails_closed(self) -> None:
+        tree, backend = setup(two_projects(dec_2026_layout=True))
+        pinned, projects, recents = tree.sidebar_model._rendered
+        projects.children.append(pinned)
+        result = navigate(backend)
+        self.assertEqual(result.reason_code, "new_chatgpt_nav_projects_section_not_found")
+        self.assertEqual(pressed_labels(backend), [])
+
+
 class BringToFrontTests(unittest.TestCase):
     """Live finding 2026-11-20: presses work in the background, but the AX tree
     only updates while the window is on screen."""

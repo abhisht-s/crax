@@ -230,7 +230,7 @@ def _observe(backend: AXBackend, app: Any) -> _Observation:
         chat_row_candidates=chat_candidates,
         header_candidates=header_candidates,
         composer_count=anchors.composer_candidate_count,
-        transcript_available=anchors.turn_list is not None,
+        transcript_available=anchors.transcript_found,
         surface_available=anchors.chat_panel is not None,
         evidence=evidence,
     )

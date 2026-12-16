@@ -14,8 +14,18 @@ from tests.new_chatgpt_ax_fixtures import (
     FakeProject,
     Node,
     SidebarModel,
+    assistant_turn,
     build_app_tree,
+    user_turn,
 )
+
+
+def four_exchanges() -> list[Node]:
+    turns: list[Node] = []
+    for index in range(4):
+        turns += user_turn(f"<prompt {index}>") + assistant_turn([f"<reply {index}>"])
+    return turns
+
 
 RUN_ID = "run-1"
 LEASE = DestinationLeaseContext(owning_run_id=RUN_ID, lease_token="token", owner_pid=1, acquired_at="2026-11-20T00:00:00Z")
@@ -80,6 +90,13 @@ class GateWithNewAppAdapterTests(unittest.TestCase):
         self.assertEqual(result.evidence_summary.matching_active_project_candidate_count, 1)
         self.assertEqual(result.evidence_summary.matching_selected_chat_row_candidate_count, 1)
         self.assertTrue(adapter.last_evidence["stable"])
+
+    def test_dec_2026_sidebar_passes_and_still_rejects_the_wrong_chat(self) -> None:
+        # 26.1212 build: section headings, no nav-section class, pin/archive rows.
+        gate, _adapter = Harness(model(dec_2026_layout=True)).gate()
+        self.assertTrue(gate.ok, gate.reason_code)
+        gate, _adapter = Harness(model(dec_2026_layout=True)).gate(chat="<chat 2>")
+        self.assertFalse(gate.ok)
 
     def test_adapter_never_uses_the_authoritative_fast_path(self) -> None:
         h = Harness()
@@ -241,6 +258,28 @@ class GateWithNewAppAdapterTests(unittest.TestCase):
 
         result, _ = h.gate()
 
+        self.assertEqual(result.reason_code, "chat_identity_unconfirmed")
+
+    def test_dec_2026_grouped_transcript_passes(self) -> None:
+        # Regression for run dd49e66a: app 26.1204.x split the turns into one group
+        # per exchange, so no single turn list existed and the gate blocked 1,025 times.
+        h = Harness(turns=four_exchanges(), grouped_turns=True)
+
+        result, adapter = h.gate()
+
+        self.assertTrue(result.ok, result.reason_code)
+        self.assertTrue(result.evidence_summary.transcript_available)
+        self.assertEqual(adapter.last_evidence["anchors"]["turn_list_candidate_count"], 4)
+
+    def test_grouped_transcript_outside_chat_panel_fails_closed(self) -> None:
+        h = Harness(turns=four_exchanges(), grouped_turns=True)
+        groups = h.tree.extra["turn_groups_parent"]
+        h.tree.chat_panel.children.remove(groups)
+        h.tree.main.children.append(groups)
+
+        result, _ = h.gate()
+
+        self.assertFalse(result.ok)
         self.assertEqual(result.reason_code, "chat_identity_unconfirmed")
 
     def test_legacy_banner_project_label_must_agree(self) -> None:

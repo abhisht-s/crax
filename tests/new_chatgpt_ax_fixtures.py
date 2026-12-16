@@ -176,6 +176,30 @@ def chat_row(title: str, *, current: bool = False, pinned: bool = False) -> Node
     )
 
 
+def dec_2026_chat_row(title: str, *, current: bool = False, pinned: bool = False) -> Node:
+    """Chat row as read live on 2026-12-16 (26.1212): no "Chat actions" menu, and
+    every button reports AXExpanded=false."""
+
+    attrs = {"AXDOMClassList": ["group", "relative", "sidebar-item"], "AXExpanded": False}
+    if current:
+        attrs["AXARIACurrent"] = "page"
+    return labelled(
+        "AXButton",
+        title,
+        [
+            Node("AXGroup", [text(title)], AXSubrole="AXApplicationGroup"),
+            Node(
+                "AXGroup",
+                [
+                    labelled("AXButton", "Unpin chat" if pinned else "Pin chat", AXExpanded=False),
+                    labelled("AXButton", "Archive chat", AXExpanded=False),
+                ],
+            ),
+        ],
+        **attrs,
+    )
+
+
 def project_row(name: str, *, expanded: bool | None) -> Node:
     attrs = {"AXDOMClassList": ["sidebar-item", "sidebar-row-focus"]}
     if expanded is not None:
@@ -220,6 +244,7 @@ class SidebarModel:
         projects_shown: int | None = None,
         rows_respond: bool = True,
         recents_current_too: bool = False,
+        dec_2026_layout: bool = False,
     ) -> None:
         self.projects = projects
         self.current = current
@@ -232,12 +257,17 @@ class SidebarModel:
         # Live 2026-11-20: the Recents copy of the open chat was seen both with and
         # without aria-current="page".
         self.recents_current_too = recents_current_too
+        # 26.1212 build: headings around the section headers, no nav-section class,
+        # and pin/archive buttons on chat rows.
+        self.dec_2026_layout = dec_2026_layout
+        self._rendered: list[Node] = []
         self.container: Node | None = None
         self.on_navigate = None
         self._actions: dict[int, object] = {}
 
     def render(self) -> list[Node]:
         self._actions = {}
+        chat_row = dec_2026_chat_row if self.dec_2026_layout else globals()["chat_row"]
         pinned_children = [chat_row(title, pinned=True) for title in self.pinned_chats]
         pinned_children += [project_row(name, expanded=False) for name in self.pinned_projects]
         pinned = Node(
@@ -287,11 +317,18 @@ class SidebarModel:
             ],
             AXDOMClassList=["group/nav-section"],
         )
-        return [pinned, projects, recents]
+        self._rendered = [pinned, projects, recents]
+        if self.dec_2026_layout:
+            for section in self._rendered:
+                section.attrs["AXDOMClassList"] = ["relative", "px-row-x"]
+                toggle = section.children[0]
+                section.children[0] = labelled("AXHeading", toggle.attrs["AXTitle"], [toggle])
+        return self._rendered
 
     def rerender(self) -> None:
         if self.container is not None:
-            keep = [child for child in self.container.children if "group/nav-section" not in child.attrs.get("AXDOMClassList", [])]
+            old = {id(section) for section in self._rendered}
+            keep = [child for child in self.container.children if id(child) not in old]
             self.container.children = keep + self.render()
 
     def press(self, node: Node):
@@ -399,6 +436,7 @@ class AppTree:
         readback_suffix: str = "",
         update_after_ticks: int = 0,
         drop_trailing_newlines: bool = False,
+        value_after_ticks: int = 0,
     ) -> "FakeBackend":
         """Make the composer and Send button behave like the live app (F-4, F-5, F-7).
 
@@ -409,6 +447,8 @@ class AppTree:
           Earlier presses do nothing (like AXEnhancedUserInterface being off).
         - ``update_after_ticks`` delays the visible effect until ``tick()`` is
           called that many times (tests call it from their fake ``sleep``).
+        - ``value_after_ticks`` does the same for a set AXValue (live 2026-12-16:
+          the old text is still read right after the set).
         """
 
         placeholder = "Ask ChatGPT\n"
@@ -419,14 +459,29 @@ class AppTree:
         def on_set(node: Node, name: str, value: str):
             if drop_trailing_newlines:
                 value = value.rstrip("\n")  # what the live composer did on 2026-11-20
-            node.attrs[name] = (value + readback_suffix) if value else placeholder
-            if node is self.composer:
-                self.send.attrs["AXEnabled"] = bool(value.strip())
+            old = node.attrs.get(name)
+
+            def land() -> None:
+                node.attrs[name] = (value + readback_suffix) if value else placeholder
+                if node is self.composer:
+                    self.send.attrs["AXEnabled"] = bool(value.strip())
+
+            if value_after_ticks:
+                node.attrs[name] = old
+                self._ticks_left = value_after_ticks
+                self._deferred = [land]
+                return 0
+            land()
             return None
 
         def send_now(text: str) -> None:
             turns = user_turn(text)
-            if self.turn_list is None:
+            groups_parent = self.extra.get("turn_groups_parent")
+            if groups_parent is not None:
+                # 2026-12-04 build: each exchange is its own group.
+                self.turn_list = Node("AXGroup", [])
+                groups_parent.children.append(self.turn_list)
+            elif self.turn_list is None:
                 self.turn_list = Node("AXGroup", [], AXDOMClassList=["relative", "shrink-0"])
                 self.chat_panel.children.insert(0, self.turn_list)
             self.turn_list.children.extend(turns)
@@ -489,6 +544,7 @@ def build_app_tree(
     composer_count: int = 1,
     legacy_chat_panel_id: bool = False,
     sidebar_model: SidebarModel | None = None,
+    grouped_turns: bool = False,
 ) -> AppTree:
     """Build a synthetic app. ``turns=None`` gives one finished exchange; ``[]`` gives an empty chat.
 
@@ -496,6 +552,9 @@ def build_app_tree(
     id; ``chat_panel`` is the ``group/thread-scroll-layout`` element).
     ``legacy_chat_panel_id=True`` reproduces the 2026-11-18 build, where an outer
     element carried a DOM id ending ``-chat-panel``.
+    ``grouped_turns=True`` reproduces the 2026-12-04 build (26.1204.x), where each
+    exchange sits in its own group instead of one flat turn list; ``turn_list``
+    is then the last group.
     """
 
     composers = [
@@ -534,6 +593,18 @@ def build_app_tree(
     if turns is None:
         turns = user_turn("<prompt>") + assistant_turn(["<reply paragraph 1>", "<reply paragraph 2>"])
     turn_list = Node("AXGroup", turns, AXDOMClassList=["relative", "shrink-0"]) if turns else None
+    transcript_node = turn_list
+    turn_groups_parent = None
+    if grouped_turns and turns:
+        exchanges: list[list[Node]] = []
+        for node in turns:
+            starts_exchange = node.attrs.get("AXRole") == "AXHeading" and node.attrs.get("AXTitle") == "You said:"
+            if starts_exchange or not exchanges:
+                exchanges.append([])
+            exchanges[-1].append(node)
+        groups = [Node("AXGroup", exchange, AXDOMClassList=["relative"]) for exchange in exchanges]
+        turn_groups_parent = Node("AXGroup", groups, AXDOMClassList=["flex", "flex-col"])
+        transcript_node, turn_list = turn_groups_parent, groups[-1]
 
     composer_group = Node(
         "AXGroup",
@@ -555,7 +626,7 @@ def build_app_tree(
             composer_group,
         ],
     )
-    layout_children = ([turn_list] if turn_list else []) + [text("ChatGPT can make mistakes. Check important info."), dock]
+    layout_children = ([transcript_node] if transcript_node else []) + [text("ChatGPT can make mistakes. Check important info."), dock]
     scroll_layout = Node("AXGroup", layout_children, AXDOMClassList=["group/thread-scroll-layout", "relative", "h-full"])
     panel_attrs = {"AXDOMIdentifier": "_r_1a_-chat-panel"} if legacy_chat_panel_id else {}
     panel_wrapper = Node("AXGroup", [Node("AXGroup", [scroll_layout])], **panel_attrs)
@@ -595,7 +666,7 @@ def build_app_tree(
         composer=composers[0] if composers else None,
         send=send,
         sidebar_model=model,
-        extra={"composers": composers, "decoy_text_area": decoy_text_area},
+        extra={"composers": composers, "decoy_text_area": decoy_text_area, "turn_groups_parent": turn_groups_parent},
     )
 
 

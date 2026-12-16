@@ -47,7 +47,7 @@ from agent.new_chatgpt_reader import (
     Turn,
     locate_anchors,
     snapshot_region,
-    split_turns,
+    collect_turns,
 )
 from agent.new_chatgpt_submit import composer_controls
 from agent.prompt_extraction import BEGIN_SENTINEL, END_SENTINEL, extract_next_codex_prompt_from_text
@@ -220,12 +220,9 @@ def read_reply(backend: AXBackend, app: Any, marker_text: str | None) -> ReplyOb
         streaming = any(node.has_label(labels.STOP.text) for node in composer_controls(panel.root, composers[0]))
     scroll = panel.root.find_first(lambda node: node.role == "AXButton" and node.has_label(labels.SCROLL_TO_BOTTOM.text))
 
-    turn_list = panel.root.find_first(
-        lambda node: any(child.role == "AXHeading" and child.has_label(*labels.TURN_HEADINGS) for child in node.children)
-    )
-    if turn_list is None:
+    turns = collect_turns(panel.root)
+    if not turns:
         return ReplyObservation(readable=True, streaming=streaming, scroll_to_bottom=scroll)
-    turns = split_turns(turn_list)
 
     user_indexes = [
         index

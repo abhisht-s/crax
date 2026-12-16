@@ -68,6 +68,7 @@ from agent.new_chatgpt_submit import (
     _read_state,
     _value_matches,
     composer_is_empty,
+    wait_for_readback,
 )
 
 INSPECT_METHOD = "ax_inspect_new_chatgpt"
@@ -276,8 +277,10 @@ class NewChatGPTUIOperations:
             result["draft_length"] = len(state.composer.text_value)
         for _ in range(2):
             result["set_value_errors"].append(backend.set_string(state.composer.element, "AXValue", self._staged))
-            state = _read_state(backend, self._app)
-            if state.composer is not None and _value_matches(state.composer.text_value, self._staged):
+            state = wait_for_readback(backend, self._app, self._staged, self._sleep, self._clock)
+            if state.composer is None:
+                break
+            if _value_matches(state.composer.text_value, self._staged):
                 result["readback_matches"] = True
                 break
         if not result["readback_matches"]:
@@ -566,6 +569,7 @@ def new_destination_navigation_service(
             "final_reresolution_status": "confirmed" if result.confirmed else "unconfirmed",
             "project_open_outcome": result.outcome,
             "project_open_target_match_count": result.project_row_count,
+            "navigator_reason_code": result.reason_code or "",
         }
     )
     if result.ok and result.outcome == OUTCOME_ALREADY_OPEN:

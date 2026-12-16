@@ -6,7 +6,10 @@ import unittest
 from agent import new_chatgpt_labels as labels
 from agent.new_chatgpt_reader import (
     ANCHOR_NAMES,
+    ASSISTANT_ROLE,
+    USER_ROLE,
     AXNodeData,
+    collect_turns,
     locate_anchors,
     snapshot_region,
 )
@@ -262,3 +265,59 @@ class LabelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def four_exchanges() -> list[Node]:
+    turns: list[Node] = []
+    for index in range(4):
+        turns += user_turn(f"<prompt {index}>") + assistant_turn([f"<reply {index}>"])
+    return turns
+
+
+class GroupedTurnsTests(unittest.TestCase):
+    """2026-12-04 build (26.1204.x): live check found 8 headings under 4 parents."""
+
+    def test_grouped_turns_are_a_transcript(self) -> None:
+        tree = build_app_tree(turns=four_exchanges(), grouped_turns=True)
+
+        anchors = locate_anchors(FakeBackend(tree.app), tree.app)
+
+        self.assertEqual(anchors.turn_heading_count, 8)
+        self.assertEqual(anchors.turn_list_candidate_count, 4)
+        self.assertIsNone(anchors.turn_list)
+        self.assertEqual(anchors.turn_lists_outside_chat_panel, 0)
+        self.assertTrue(anchors.transcript_found)
+        self.assertTrue(anchors.summary()["transcript_found"])
+
+    def test_grouped_turns_outside_the_chat_panel_are_not_a_transcript(self) -> None:
+        tree = build_app_tree(turns=four_exchanges(), grouped_turns=True)
+        groups = tree.extra["turn_groups_parent"]
+        tree.chat_panel.children.remove(groups)
+        tree.main.children.append(groups)
+
+        anchors = locate_anchors(FakeBackend(tree.app), tree.app)
+
+        self.assertEqual(anchors.turn_lists_outside_chat_panel, 4)
+        self.assertFalse(anchors.transcript_found)
+
+    def test_flat_list_and_empty_chat_keep_their_old_result(self) -> None:
+        flat = build_app_tree()
+        empty = build_app_tree(turns=[])
+
+        self.assertTrue(locate_anchors(FakeBackend(flat.app), flat.app).transcript_found)
+        self.assertFalse(locate_anchors(FakeBackend(empty.app), empty.app).transcript_found)
+
+    def test_collect_turns_reads_every_group_in_order(self) -> None:
+        tree = build_app_tree(turns=four_exchanges(), grouped_turns=True)
+        panel = snapshot_region(FakeBackend(tree.app), tree.chat_panel).root
+
+        turns = collect_turns(panel)
+
+        self.assertEqual([turn.role for turn in turns], [USER_ROLE, ASSISTANT_ROLE] * 4)
+        self.assertEqual([turn.static_texts()[0] for turn in turns if turn.role == USER_ROLE], [f"<prompt {i}>" for i in range(4)])
+
+    def test_collect_turns_matches_split_turns_for_a_flat_list(self) -> None:
+        tree = build_app_tree(turns=four_exchanges())
+        panel = snapshot_region(FakeBackend(tree.app), tree.chat_panel).root
+
+        self.assertEqual(len(collect_turns(panel)), 8)

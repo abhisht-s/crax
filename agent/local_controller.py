@@ -2664,7 +2664,9 @@ class LocalController:
             return bool(configured or runtime.navigation_forced_multi_live)
 
     def _chatgpt_wait_delay_seconds(self, wait_count: int) -> float:
-        exponent = max(0, wait_count - 1)
+        # Cap the exponent before the power: 0.5 * 2 ** 1024 raises OverflowError
+        # (seen after 1,025 blocked handoff retries), and min() never runs.
+        exponent = min(max(0, wait_count - 1), 16)
         return min(
             CHATGPT_WAIT_INITIAL_SECONDS * (2 ** exponent),
             CHATGPT_WAIT_MAX_SECONDS,

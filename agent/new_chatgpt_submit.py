@@ -41,7 +41,7 @@ from agent.new_chatgpt_reader import (
     AXNodeData,
     locate_anchors,
     snapshot_region,
-    split_turns,
+    collect_turns,
 )
 
 SUBMIT_METHOD = "ax_set_value_press_send_new_chatgpt"
@@ -65,6 +65,10 @@ DEFAULT_SEND_ENABLE_TIMEOUT_SECONDS = 2.0
 DEFAULT_PRESS_EFFECT_TIMEOUT_SECONDS = 3.0
 DEFAULT_CONFIRM_TIMEOUT_SECONDS = 15.0
 DEFAULT_POLL_INTERVAL_SECONDS = 0.25
+# Live on 2026-12-16 (26.1212): AXValue still reads the old text right after a
+# successful set and catches up within about 0.2 s.
+READBACK_TIMEOUT_SECONDS = 2.0
+READBACK_POLL_SECONDS = 0.1
 _CONTROL_SEARCH_ANCESTORS = 4
 
 
@@ -166,8 +170,10 @@ def submit_message_new_chatgpt(
             result.set_value_attempts += 1
             error = backend.set_string(state.composer.element, "AXValue", message)
             result.set_value_errors.append(error)
-            state = _read_state(backend, app)
-            if state.composer is not None and _value_matches(state.composer.text_value, message):
+            state = wait_for_readback(backend, app, message, sleep, clock)
+            if state.composer is None:
+                break
+            if _value_matches(state.composer.text_value, message):
                 result.value_readback_matches = True
                 break
         if not result.value_readback_matches:
@@ -244,6 +250,17 @@ def _value_matches(value: str, message: str) -> bool:
     return value.rstrip("\n") == message.rstrip("\n")
 
 
+def wait_for_readback(
+    backend: AXBackend, app: Any, message: str, sleep: Callable[[float], None], clock: Callable[[], float]
+) -> _ChatState:
+    """Read the composer until it shows ``message`` exactly, or the timeout passes."""
+
+    return _wait_for(
+        lambda s: s.composer is not None and _value_matches(s.composer.text_value, message),
+        backend, app, sleep, clock, READBACK_TIMEOUT_SECONDS, READBACK_POLL_SECONDS,
+    )
+
+
 def _marker_turn_count(state: _ChatState, marker: str) -> int:
     return sum(1 for text in state.user_turn_texts if marker in text)
 
@@ -303,18 +320,12 @@ def _read_state(backend: AXBackend, app: Any) -> _ChatState:
         stop = stops[0] if len(stops) == 1 else None
 
     user_texts: list[str] = []
-    turn_list = panel.root.find_first(
-        lambda node: any(
-            child.role == "AXHeading" and child.has_label(*labels.TURN_HEADINGS) for child in node.children
-        )
-    )
-    if turn_list is not None:
-        for turn in split_turns(turn_list):
-            if turn.role == USER_ROLE:
-                parts = turn.static_texts()
-                # The user's message is one AXStaticText with newlines kept; join
-                # defensively in case a build splits it per line.
-                user_texts.append("\n".join(parts) if len(parts) > 1 else "".join(parts))
+    for turn in collect_turns(panel.root):
+        if turn.role == USER_ROLE:
+            parts = turn.static_texts()
+            # The user's message is one AXStaticText with newlines kept; join
+            # defensively in case a build splits it per line.
+            user_texts.append("\n".join(parts) if len(parts) > 1 else "".join(parts))
     return _ChatState(composer, len(composers), send, stop, control_count, tuple(user_texts))
 
 

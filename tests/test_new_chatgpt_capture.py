@@ -74,8 +74,8 @@ def prompt_body() -> list[Node]:
 
 
 class Harness:
-    def __init__(self, turns: list[Node], *, streaming: bool = False) -> None:
-        self.tree = build_app_tree(turns=turns)
+    def __init__(self, turns: list[Node], *, streaming: bool = False, **tree_kwargs) -> None:
+        self.tree = build_app_tree(turns=turns, **tree_kwargs)
         self.backend = FakeBackend(self.tree.app)
         self.now = 0.0
         self.script: list = []  # callables applied one per sleep
@@ -150,6 +150,20 @@ class RenderTextTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_dec_2026_grouped_turns_capture_the_reply_to_the_marker(self) -> None:
+        # App 26.1204.x: one group per exchange. The marker turn is in the last
+        # group, so reading only the first group would never find it.
+        earlier = user_turn("<old prompt>") + reply_parts([paragraph("<old reply>")])
+        earlier += user_turn("<older prompt>") + reply_parts([paragraph("<older reply>")])
+        h = Harness(earlier + user_turn("feedback\n" + MARKER) + reply_parts(prompt_body()), grouped_turns=True)
+
+        result = h.capture()
+
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.outcome, OUTCOME_COMPLETE_WITH_PROMPT)
+        self.assertEqual(result.prompt_text, "TASK: Do the thing.\n\n    indented line kept\n- step\n- step")
+        self.assertNotIn("<old reply>", result.reply_text)
+
     def test_finished_reply_with_prompt_is_extracted_exactly(self) -> None:
         h = Harness(user_turn("feedback\n" + MARKER) + reply_parts(prompt_body()))
 

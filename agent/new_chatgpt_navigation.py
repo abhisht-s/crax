@@ -15,6 +15,15 @@ How it works (sidebar structure read live on 2026-11-20):
 - The same chat can also appear under "Pinned" and "Recents", and projects can
   be pinned too. Only rows inside the "Projects" section are ever used.
 
+Changed in the 26.1212 build (read live on 2026-12-16):
+
+- The section no longer has the ``group/nav-section`` class. Its header button is
+  wrapped in an ``AXHeading`` whose parent is the section.
+- Chat rows hold ``AXButton "Pin chat"`` and ``"Archive chat"`` instead of the
+  "Chat actions" menu.
+- Every button reports ``AXExpanded`` (false when it has nothing to expand), so
+  that attribute alone no longer identifies a section header.
+
 Only the "Projects" header, the target project, its "Show more" buttons and the
 target chat row are ever pressed. The app is brought to the front first (unless
 dry-running): presses work in the background, but the AX tree does not update
@@ -39,6 +48,8 @@ NAVIGATION_METHOD = "ax_sidebar_open_new_chatgpt"
 PROJECTS_SECTION = labels.Label("Projects")
 PROJECT_ACTIONS = labels.Label("Project actions for {project}")
 CHAT_ACTIONS = labels.Label("Chat actions")
+# Buttons that only chat rows hold (26.1212 build, which dropped "Chat actions").
+CHAT_ROW_BUTTON_LABELS = ("Pin chat", "Unpin chat", "Archive chat")
 ARIA_CURRENT_PAGE = "page"
 NAV_SECTION_DOM_CLASS = "group/nav-section"
 
@@ -301,17 +312,37 @@ def _read_view(backend: AXBackend, app: Any, project: str, chat: str) -> tuple[_
 def find_projects_section(sidebar: AXNodeData) -> tuple[AXNodeData, AXNodeData] | None:
     """Return ``(header, section)`` for the sidebar's "Projects" section, or None.
 
-    None when there isn't exactly one "Projects" header button (with ``AXExpanded``).
+    None when there isn't exactly one "Projects" header button, or when its section
+    can't be told apart from the other sections (Pinned can hold projects too).
     """
 
-    headers = [
+    parents = _parent_map(sidebar)
+    headers = _projects_headers(sidebar, parents)
+    if len(headers) != 1:
+        return None
+    section = _section_of(headers[0], parents)
+    if any(node is not headers[0] and _is_heading_toggle(node, parents) for node in section.iter()):
+        return None
+    return headers[0], section
+
+
+def _is_heading_toggle(node: AXNodeData, parents: dict[int, AXNodeData]) -> bool:
+    """A section header in the 26.1212 layout: an expandable button inside an ``AXHeading``."""
+
+    parent = parents.get(id(node))
+    return node.role == "AXButton" and node.expanded is not None and parent is not None and parent.role == "AXHeading"
+
+
+def _projects_headers(sidebar: AXNodeData, parents: dict[int, AXNodeData]) -> list[AXNodeData]:
+    """"Projects" header buttons. One inside a heading wins over plain buttons, so a
+    chat or project that happens to be called "Projects" is not mistaken for it."""
+
+    found = [
         node
         for node in sidebar.iter()
         if node.role == "AXButton" and node.has_label(PROJECTS_SECTION.text) and node.expanded is not None
     ]
-    if len(headers) != 1:
-        return None
-    return headers[0], _section_of(headers[0], _parent_map(sidebar))
+    return [node for node in found if _is_heading_toggle(node, parents)] or found
 
 
 def is_project_row(node: AXNodeData) -> bool:
@@ -326,13 +357,20 @@ def is_project_row(node: AXNodeData) -> bool:
 
 
 def is_chat_row(node: AXNodeData) -> bool:
-    """A chat row: a labelled button holding a "Chat actions" menu button."""
+    """A chat row: a labelled button holding the chat's own controls.
 
-    return (
-        node.role == "AXButton"
-        and bool(node.label)
-        and node.find_first(lambda n: n.role == "AXPopUpButton" and n.has_label(CHAT_ACTIONS.text)) is not None
-    )
+    Those are a "Chat actions" menu (up to the 2026-12-04 build) or pin/archive
+    buttons (26.1212 build). The pin/archive buttons are not rows themselves.
+    """
+
+    def is_chat_control(n: AXNodeData) -> bool:
+        if n is node:
+            return False
+        if n.role == "AXPopUpButton":
+            return n.has_label(CHAT_ACTIONS.text)
+        return n.role == "AXButton" and n.has_label(*CHAT_ROW_BUTTON_LABELS)
+
+    return node.role == "AXButton" and bool(node.label) and node.find_first(is_chat_control) is not None
 
 
 def chat_row_title(node: AXNodeData) -> str:
@@ -364,13 +402,13 @@ def chat_row_matches(node: AXNodeData, chat: str) -> bool:
 def _project_view(sidebar: AXNodeData, project: str, chat: str) -> tuple[_SidebarView, tuple[str, str] | None]:
     found = find_projects_section(sidebar)
     if found is None:
-        count = sum(
-            1 for node in sidebar.iter() if node.role == "AXButton" and node.has_label(PROJECTS_SECTION.text) and node.expanded is not None
+        count = len(_projects_headers(sidebar, _parent_map(sidebar)))
+        detail = (
+            "The 'Projects' section could not be separated from the other sidebar sections."
+            if count == 1
+            else f"Expected one 'Projects' section header, found {count}."
         )
-        return _SidebarView(None, None), (
-            REASON_PROJECTS_SECTION_NOT_FOUND,
-            f"Expected one 'Projects' section header, found {count}.",
-        )
+        return _SidebarView(None, None), (REASON_PROJECTS_SECTION_NOT_FOUND, detail)
     header, section = found
     if header.expanded is False:
         return _SidebarView(header, section), None
@@ -407,14 +445,21 @@ def _parent_map(root: AXNodeData) -> dict[int, AXNodeData]:
 
 
 def _section_of(header: AXNodeData, parents: dict[int, AXNodeData]) -> AXNodeData:
-    """The nav section that holds ``header``: nearest ``group/nav-section`` ancestor, else the parent."""
+    """The nav section that holds ``header``.
+
+    Nearest ``group/nav-section`` ancestor (builds before 26.1212), else the parent
+    of the heading that wraps the header (26.1212), else the header's parent.
+    """
 
     node = parents.get(id(header))
     while node is not None:
         if NAV_SECTION_DOM_CLASS in node.dom_classes:
             return node
         node = parents.get(id(node))
-    return parents.get(id(header), header)
+    parent = parents.get(id(header), header)
+    if parent.role == "AXHeading":
+        return parents.get(id(parent), parent)
+    return parent
 
 
 def _is_show_more(node: AXNodeData) -> bool:

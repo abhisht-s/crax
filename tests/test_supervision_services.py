@@ -1759,6 +1759,7 @@ class NavigationBeforeGateTests(unittest.TestCase):
         self.assertEqual(
             set(diagnostics),
             {
+                "navigator_reason_code",
                 "target_detected",
                 "target_candidate_count",
                 "actionable_element_resolved",

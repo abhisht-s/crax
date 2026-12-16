@@ -2737,3 +2737,16 @@ class ChatGPTLaneWaitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatGPTWaitDelayOverflowTests(unittest.TestCase):
+    def test_delay_stays_capped_after_many_waits(self) -> None:
+        # Regression for run dd49e66a: wait 1,025 computed 0.5 * 2 ** 1024 and
+        # raised OverflowError, crashing the controller action.
+        from agent.local_controller import CHATGPT_WAIT_MAX_SECONDS, LocalController
+
+        delay = LocalController._chatgpt_wait_delay_seconds
+
+        self.assertEqual(delay(None, 1), 0.5)
+        for wait_count in (1025, 5000, 10**6):
+            self.assertEqual(delay(None, wait_count), CHATGPT_WAIT_MAX_SECONDS)

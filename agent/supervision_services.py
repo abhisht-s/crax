@@ -426,6 +426,9 @@ _NAVIGATION_ACTION_DIAGNOSTIC_DEFAULTS = {
     "project_open_stability_status": "",
     "project_open_stability_error": "",
     "project_open_axpress_geometry_fallback": False,
+    # The navigator's own reason code. The attempt's top-level reason_code is the
+    # same for every failure, which hid the cause of the 2026-12-16 blocked run.
+    "navigator_reason_code": "",
 }
 
 
@@ -452,6 +455,7 @@ def _navigation_action_diagnostics_from_open_result(result: dict) -> dict[str, A
     diagnostics["ui_changed_after_action"] = result.get("ui_changed_after_action") is True
     diagnostics["destination_confirmed"] = result.get("destination_confirmed") is True
     diagnostics["final_reresolution_status"] = str(result.get("final_reresolution_status") or "not_attempted")[:80]
+    diagnostics["navigator_reason_code"] = str(result.get("navigator_reason_code") or "")[:80]
     project_result = result.get("project_open_result")
     if not isinstance(project_result, dict):
         project_result = {}

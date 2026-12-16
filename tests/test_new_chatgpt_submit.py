@@ -13,7 +13,7 @@ from agent.new_chatgpt_submit import (
     composer_is_empty,
     submit_message_new_chatgpt,
 )
-from tests.new_chatgpt_ax_fixtures import FakeBackend, build_app_tree, user_turn
+from tests.new_chatgpt_ax_fixtures import FakeBackend, assistant_turn, build_app_tree, user_turn
 
 MARKER = "SUBMISSION_MARKER_BEGIN\nrun_id=r1\nnonce=abc\npayload_sha256=00\nSUBMISSION_MARKER_END"
 MESSAGE = "Feedback line one\n\n- a bullet  with  double spaces\n\n" + MARKER
@@ -56,6 +56,28 @@ class Harness:
 
 
 class SubmitTests(unittest.TestCase):
+    def test_dec_2026_grouped_turns_send_and_confirm(self) -> None:
+        # App 26.1204.x: one group per exchange; the sent turn lands in a new group.
+        turns = []
+        for index in range(4):
+            turns += user_turn(f"<prompt {index}>") + assistant_turn([f"<reply {index}>"])
+        h = Harness(turns=turns, grouped_turns=True).wire()
+
+        result = h.submit()
+
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.user_turns_before, 4)
+        self.assertEqual(result.user_turns_after, 5)
+        self.assertTrue(result.marker_found_in_new_turn)
+
+    def test_composer_that_reads_back_late_is_still_sent(self) -> None:
+        h = Harness().wire(value_after_ticks=2)
+
+        result = h.submit()
+
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual((result.set_value_attempts, h.send_presses()), (1, 1))
+
     def test_sends_and_confirms(self) -> None:
         h = Harness().wire()
 

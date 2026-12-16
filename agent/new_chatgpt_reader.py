@@ -270,6 +270,32 @@ def split_turns(turn_list: AXNodeData) -> list[Turn]:
     return turns
 
 
+def is_turn_container(node: AXNodeData) -> bool:
+    """A group with "You said:" / "ChatGPT said:" headings among its children."""
+
+    return any(child.role == "AXHeading" and child.has_label(*labels.TURN_HEADINGS) for child in node.children)
+
+
+def collect_turns(root: AXNodeData) -> list[Turn]:
+    """Every turn under ``root``, in document order, however the app groups them.
+
+    Builds up to 2026-12-01 put all turns in one flat list. The 2026-12-04 build
+    (26.1204.x) wraps them in several groups (live: 8 headings under 4 parents).
+    Turn containers are not walked into, so a heading-like node inside a reply
+    body can never start a turn.
+    """
+
+    turns: list[Turn] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if is_turn_container(node):
+            turns.extend(split_turns(node))
+            continue
+        stack.extend(reversed(node.children))
+    return turns
+
+
 # --- anchors -------------------------------------------------------------------------
 
 
@@ -295,6 +321,25 @@ class NewChatGPTAnchors:
     turn_heading_count: int = 0
     composer_candidate_count: int = 0
     turn_list_candidate_count: int = 0
+    # Turn containers found outside the chat panel. Capture and submit only read
+    # the chat panel, so a transcript is only usable when this is zero.
+    turn_lists_outside_chat_panel: int = 0
+
+    @property
+    def transcript_found(self) -> bool:
+        """The chat shows turns that capture and submit can read.
+
+        One flat turn list (builds up to 2026-12-01), or several turn groups all
+        inside the chat panel (2026-12-04 build).
+        """
+
+        if self.turn_list is not None:
+            return True
+        return (
+            self.turn_list_candidate_count > 1
+            and self.chat_panel is not None
+            and self.turn_lists_outside_chat_panel == 0
+        )
 
     def missing(self, *names: str) -> list[str]:
         return [name for name in (names or ANCHOR_NAMES) if getattr(self, name) is None]
@@ -310,6 +355,8 @@ class NewChatGPTAnchors:
             "turn_heading_count": self.turn_heading_count,
             "composer_candidate_count": self.composer_candidate_count,
             "turn_list_candidate_count": self.turn_list_candidate_count,
+            "turn_lists_outside_chat_panel": self.turn_lists_outside_chat_panel,
+            "transcript_found": self.transcript_found,
         }
 
 
@@ -338,6 +385,7 @@ def locate_anchors(
     turn_lists: dict[int, Any] = {}
     turn_list_ids: set[int] = set()
     heading_count = 0
+    turn_lists_outside_panel = 0
 
     # (element, parent, in_chat_panel, parent_is_turn_list)
     queue: deque[tuple[Any, Any, bool, bool]] = deque([(anchors.root, None, False, False)])
@@ -376,6 +424,8 @@ def locate_anchors(
 
         if role == "AXHeading" and any(value in labels.TURN_HEADINGS for value in label_values) and parent is not None:
             heading_count += 1
+            if id(parent) not in turn_lists and not in_panel:
+                turn_lists_outside_panel += 1
             turn_lists.setdefault(id(parent), parent)
             turn_list_ids.add(id(parent))
             descend = False
@@ -404,6 +454,7 @@ def locate_anchors(
     anchors.turn_heading_count = heading_count
     anchors.composer_candidate_count = len(composers)
     anchors.turn_list_candidate_count = len(turn_lists)
+    anchors.turn_lists_outside_chat_panel = turn_lists_outside_panel
     if len(composers) == 1:
         anchors.composer = composers[0]
     if len(turn_lists) == 1:
