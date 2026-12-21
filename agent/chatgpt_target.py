@@ -1,4 +1,4 @@
-"""Which ChatGPT desktop app a run hands off to: Classic or the new app.
+"""Which ChatGPT target a run hands off to: Classic, new app, or Safari.
 
 Step 0 of ``docs/new-chatgpt-app/MIGRATION_PLAN.md`` (groundwork). This module:
 
@@ -22,7 +22,8 @@ from typing import Any, Callable, Mapping
 
 CHATGPT_TARGET_CLASSIC = "classic"
 CHATGPT_TARGET_NEW = "new"
-CHATGPT_TARGETS = (CHATGPT_TARGET_CLASSIC, CHATGPT_TARGET_NEW)
+CHATGPT_TARGET_SAFARI = "safari"
+CHATGPT_TARGETS = (CHATGPT_TARGET_CLASSIC, CHATGPT_TARGET_NEW, CHATGPT_TARGET_SAFARI)
 DEFAULT_CHATGPT_TARGET = CHATGPT_TARGET_CLASSIC
 CHATGPT_TARGET_ENV_VAR = "CRAX_CHATGPT_APP"
 
@@ -37,6 +38,7 @@ SOURCE_LEGACY_NO_EVENT = "legacy_no_event"
 TARGET_BUNDLE_IDS = {
     CHATGPT_TARGET_CLASSIC: "com.openai.chat",
     CHATGPT_TARGET_NEW: "com.openai.codex",
+    CHATGPT_TARGET_SAFARI: "com.apple.Safari",
 }
 
 
@@ -59,7 +61,7 @@ class ChatGPTTargetSelection:
 
 
 def normalize_chatgpt_target(value: Any) -> str:
-    """Return ``"classic"`` or ``"new"``; raise ``ChatGPTTargetError`` for anything else."""
+    """Return a supported target name; reject unknown values."""
 
     if not isinstance(value, str) or value.strip().lower() not in CHATGPT_TARGETS:
         raise ChatGPTTargetError(
@@ -197,11 +199,15 @@ def classic_target_services() -> ChatGPTTargetServices:
 
 
 def services_for_target(target: str) -> ChatGPTTargetServices:
-    """Services for a target: today's Classic defaults, or the new-app services (Step 8)."""
+    """Services for a recorded ChatGPT target."""
 
     normalized = normalize_chatgpt_target(target)
     if normalized == CHATGPT_TARGET_CLASSIC:
         return classic_target_services()
+    if normalized == CHATGPT_TARGET_SAFARI:
+        from agent.safari_chatgpt import safari_target_services
+
+        return safari_target_services()
     from agent.new_chatgpt_loop import new_target_services
 
     return new_target_services()
@@ -216,7 +222,7 @@ def ensure_run_chatgpt_target(run_id: str, selection: ChatGPTTargetSelection, *,
     - A recorded target must match ``selection``.
     - A run with no record is Classic. Selecting Classic writes nothing, so
       Classic runs' ledgers look exactly as they always have.
-    - Selecting the new app for an unrecorded run records it, unless the run
+    - Selecting another target for an unrecorded run records it, unless the run
       has already handed off to ChatGPT, which means it already used Classic.
       That is refused: a run never switches apps.
     """
@@ -235,7 +241,7 @@ def ensure_run_chatgpt_target(run_id: str, selection: ChatGPTTargetSelection, *,
     if any(str(event.get("event_type") or "").startswith(CHATGPT_HANDOFF_EVENT_PREFIXES) for event in events):
         raise ChatGPTTargetError(
             "chatgpt_target_change_refused",
-            f"Run {run_id} already handed off to Classic ChatGPT; it cannot switch to the new app.",
+            f"Run {run_id} already handed off to Classic ChatGPT; it cannot switch to {selection.target!r}.",
         )
     record_run_chatgpt_target(run_id, selection, ledger=ledger)
     return run_chatgpt_target_from_events(ledger.list_events(run_id))

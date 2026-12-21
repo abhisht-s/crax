@@ -17,7 +17,7 @@ Requirements:
 - macOS
 - Git
 - Python 3.11 or newer
-- ChatGPT Desktop app installed and signed in
+- Safari or the ChatGPT Desktop app, signed in to ChatGPT
 - Codex CLI installed and available as `codex`
 
 Run these commands in Terminal:
@@ -56,6 +56,43 @@ http://127.0.0.1:<port>/#token=<token>
 In the dashboard, paste the contents of `kick_off_prompt_gpt.md`, choose `Workspace Write` if you want Codex to edit files, and start the run.
 
 For macOS automation, allow your terminal app in System Settings -> Privacy & Security -> Accessibility when macOS prompts. The ChatGPT Desktop app must already be open to the project/chat you want the loop to use.
+
+## Safari handoff
+
+Use the ChatGPT website in Safari with the existing dashboard and supervision
+loop. In Safari Settings, enable **Advanced → Show features for web developers**,
+then enable **Developer → Allow JavaScript from Apple Events**. Allow macOS
+Automation access to Safari when prompted.
+
+Open a project chat on `https://chatgpt.com` in a dedicated Safari window,
+then start the dashboard with:
+
+```sh
+python -m agent.local_server --port 0 --chatgpt-app safari
+```
+
+Select the exact project and chat titles in the dashboard as usual. For
+multiple runs, Crax navigates the selected Safari tab to each bound chat as
+part of the existing serialized handoff. Keep the sidebar available and the
+composer free of unrelated drafts.
+
+By default Crax uses the current tab of Safari's front browser window.
+To keep another Safari window available for normal browsing, pin the dedicated
+window by its ID:
+
+```sh
+osascript -e 'tell application "Safari" to get id of front window'
+CRAX_SAFARI_WINDOW_ID=123 python -m agent.local_server --port 0 --chatgpt-app safari
+```
+
+Replace `123` with the returned ID. The ID changes if the window is recreated.
+The CLI supervision command also accepts `--chatgpt-app safari`, or set
+`CRAX_CHATGPT_APP=safari`. Existing runs retain their recorded ChatGPT target.
+
+Safari reads project and conversation IDs, verifies the active title and
+composer, inserts text directly into the page, and verifies the unique sent
+marker before capturing its associated completed response. Website layout
+changes, missing destinations, and unreadable tabs can block the handoff.
 
 ## Remote dashboard from a phone
 

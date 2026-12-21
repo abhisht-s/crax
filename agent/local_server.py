@@ -1723,11 +1723,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument(
         "--chatgpt-app",
-        choices=("classic", "new"),
+        choices=("classic", "new", "safari"),
         default=None,
         help=(
-            "ChatGPT desktop app that new runs hand off to: classic (com.openai.chat) or "
-            "new (com.openai.codex). Default: the CRAX_CHATGPT_APP environment variable, else classic. "
+            "ChatGPT target that new runs hand off to: classic (com.openai.chat), "
+            "new (com.openai.codex), or safari (ChatGPT website). Default: the CRAX_CHATGPT_APP environment variable, else classic. "
             "Existing runs keep the app they started with."
         ),
     )

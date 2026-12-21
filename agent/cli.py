@@ -2564,7 +2564,7 @@ def _run_supervise_command(args: argparse.Namespace) -> int:
         else None
     )
     if new_app_services is not None:
-        print(f"ChatGPT app: new ({run_target.bundle_id}).")
+        print(f"ChatGPT app: {run_target.target} ({run_target.bundle_id}).")
 
     def submit_service(
         run_id: str,

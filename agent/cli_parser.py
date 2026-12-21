@@ -856,10 +856,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     supervise_parser.add_argument(
         "--chatgpt-app",
-        choices=("classic", "new"),
+        choices=("classic", "new", "safari"),
         default=None,
         help=(
-            "ChatGPT desktop app for this run: classic (com.openai.chat) or new (com.openai.codex). "
+            "ChatGPT target for this run: classic (com.openai.chat), new (com.openai.codex), or safari (ChatGPT website). "
             "Default: CRAX_CHATGPT_APP, else the app the run already uses (classic if none). "
             "A run never switches apps."
         ),
