@@ -446,7 +446,7 @@ class CliSuperviseTargetWiringTests(unittest.TestCase):
 
         _code, step, ledger, _ = self.run_cli(flag="safari", events=[])
         for name, service in safari_target_services().as_step_kwargs().items():
-            self.assertIs(step.call_args.kwargs[name], service)
+            self.assertIs(step.call_args.kwargs[name].func, service.func)
         self.assertEqual(ledger.events[-1]["metadata"]["chatgpt_target"], "safari")
 
     def test_recorded_new_run_is_followed_without_a_flag(self) -> None:

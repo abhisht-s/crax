@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
 import unittest
 from unittest import mock
 
@@ -15,7 +16,7 @@ from agent.chatgpt_services import (
 )
 from agent.chatgpt_target import resolve_chatgpt_target, services_for_target
 from agent.run_services import RunDestinationBinding
-from agent.safari_chatgpt import SafariDestinationAdapter, SafariOperations, _finished_capture
+from agent.safari_chatgpt import SafariDestinationAdapter, SafariOperations, SafariTab, _finished_capture
 from tests.test_new_chatgpt_loop import Ledger, feedback_builder, RUN_ID
 
 BINDING = RunDestinationBinding("Project Alpha", "Main Chat")
@@ -41,8 +42,6 @@ class FakeTab:
         if "document.execCommand('insertText',false," in expression:
             payload = expression.split("document.execCommand('insertText',false,", 1)[1]
             message, _ = json.JSONDecoder().raw_decode(payload)
-            if self.state["value"]:
-                raise RuntimeError("Composer contains a draft")
             self.state.update(value=message, send=True)
         elif "send.click()" in expression:
             self.state["turns"].append({
@@ -58,7 +57,10 @@ class FakeTab:
 class SafariHandoffTests(unittest.TestCase):
     def test_safari_is_an_isolated_target(self):
         self.assertEqual(resolve_chatgpt_target("safari").bundle_id, "com.apple.Safari")
-        self.assertIs(services_for_target("safari").destination_adapter_factory, SafariDestinationAdapter)
+        services = services_for_target("safari").as_step_kwargs()
+        self.assertIs(services["destination_adapter_factory"].func, SafariDestinationAdapter)
+        tabs = [service.keywords["tab"] for service in services.values()]
+        self.assertTrue(all(tab is tabs[0] for tab in tabs))
 
     def test_destination_requires_matching_project_and_chat(self):
         tab = FakeTab()
@@ -101,6 +103,84 @@ class SafariHandoffTests(unittest.TestCase):
         self.assertTrue(extracted.ok, extracted.reason_code)
         self.assertEqual(extracted.extraction.prompt_text, "Print SAFARI_OK.\n\n  keep indent")
         self.assertEqual(ledger.types().count("gpt_feedback_submission_verified"), 1)
+
+    def test_paste_timeout_after_text_landed_recovers_by_readback(self):
+        tab = FakeTab()
+        original_call = tab.call
+        def timeout_after_insert(expression):
+            original_call(expression)
+            if "insertText" in expression:
+                raise subprocess.TimeoutExpired("osascript", 20)
+            return True
+        tab.call = timeout_after_insert
+        ops = SafariOperations(BINDING, tab)
+        self.assertTrue(ops.activate("ChatGPT")["is_frontmost"])
+        ops.stage("feedback")
+        result = ops.paste()
+        self.assertTrue(result["pasted"], result)
+        self.assertTrue(result["recovered_after_input_error"])
+        self.assertEqual(tab.state["value"], "feedback")
+        self.assertEqual(len(tab.calls), 1)
+
+    def test_retry_replaces_existing_draft_as_mac_app_does(self):
+        tab = FakeTab()
+        tab.state.update(value="Previous feedback draft", send=True)
+        ops = SafariOperations(BINDING, tab)
+        self.assertTrue(ops.activate("ChatGPT")["is_frontmost"])
+        ops.stage("New feedback")
+        result = ops.paste()
+        self.assertTrue(result["pasted"], result)
+        self.assertTrue(result["draft_overwritten"])
+        self.assertEqual(result["draft_length"], len("Previous feedback draft"))
+        self.assertEqual(tab.state["value"], "New feedback")
+
+    def test_composer_mismatch_retries_once(self):
+        tab = FakeTab()
+        original_call = tab.call
+        operations = 0
+
+        def first_insert_ignored(expression):
+            nonlocal operations
+            operations += 1
+            if operations == 1:
+                return False
+            return original_call(expression)
+
+        tab.call = first_insert_ignored
+        ops = SafariOperations(BINDING, tab)
+        self.assertTrue(ops.activate("ChatGPT")["is_frontmost"])
+        ops.stage("feedback")
+        with mock.patch("agent.safari_chatgpt._wait", side_effect=lambda t, *args, **kwargs: t.read()):
+            result = ops.paste()
+        self.assertTrue(result["pasted"], result)
+        self.assertEqual(operations, 2)
+
+    def test_send_observation_error_does_not_invalidate_verified_paste(self):
+        tab = FakeTab()
+        ops = SafariOperations(BINDING, tab)
+        self.assertTrue(ops.activate("ChatGPT")["is_frontmost"])
+        ops.stage("feedback")
+        calls = 0
+
+        def readback_then_error(t, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("Temporary Safari read error")
+            return t.read()
+
+        with mock.patch("agent.safari_chatgpt._wait", side_effect=readback_then_error):
+            result = ops.paste()
+        self.assertTrue(result["pasted"], result)
+        self.assertTrue(result["readback_matches"])
+        self.assertEqual(result["send_observation_error"], "Temporary Safari read error")
+
+    def test_applescript_has_no_custom_execution_timeout(self):
+        with mock.patch("agent.safari_chatgpt.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '123\n1\n{}\n', '')
+            tab = SafariTab()
+            self.assertEqual(tab.read(), {})
+            self.assertNotIn("timeout", run.call_args.kwargs)
 
     def test_wrong_destination_blocks_operations(self):
         tab = FakeTab()

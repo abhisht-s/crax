@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Callable
 
 from agent.chatgpt_ax_capture import (
@@ -18,6 +20,14 @@ from agent.chatgpt_ax_capture import (
     SENTINEL_STATE_MALFORMED_STABLE,
 )
 from agent.chatgpt_destination_gate import ChatGPTDestinationSnapshot, DestinationEvidenceCandidate
+from agent.new_chatgpt_capture import DEFAULT_ANCHOR_MISSING_POLLS
+from agent.new_chatgpt_loop import (
+    DEFAULT_CAPTURE_POLL_INTERVAL_SECONDS,
+    DEFAULT_POLL_INTERVAL_SECONDS,
+    DEFAULT_SEND_ENABLE_TIMEOUT_SECONDS,
+)
+from agent.new_chatgpt_navigation import DEFAULT_CONFIRM_TIMEOUT_SECONDS
+from agent.new_chatgpt_submit import READBACK_POLL_SECONDS, READBACK_TIMEOUT_SECONDS, _value_matches
 from agent.prompt_extraction import BEGIN_SENTINEL, END_SENTINEL, extract_next_codex_prompt_from_text
 
 BUNDLE_ID = "com.apple.Safari"
@@ -40,8 +50,11 @@ on run argv
         else
             set w to window id (wantedWindow as integer)
         end if
-        set t to current tab of w
-        if wantedTab is not "" and (index of t as text) is not wantedTab then error "Safari tab changed."
+        if wantedTab is "" then
+            set t to current tab of w
+        else
+            set t to tab (wantedTab as integer) of w
+        end if
         if URL of t does not start with "https://chatgpt.com/" then error "Select a signed-in ChatGPT tab in Safari."
         set answer to do JavaScript js in t
         return (id of w as text) & linefeed & (index of t as text) & linefeed & answer
@@ -143,9 +156,11 @@ class SafariTab:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".js") as script:
             script.write(js)
             script.flush()
+            # As with the Mac app's AX operations, let the OS complete the
+            # request. An Apple Event error is reconciled by page readback.
             result = subprocess.run(
                 ["osascript", "-e", _SCRIPT, script.name, self.window, self.tab],
-                capture_output=True, text=True, timeout=20, check=False,
+                capture_output=True, text=True, check=False,
             )
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "Safari JavaScript failed.")
@@ -202,22 +217,23 @@ class SafariDestinationAdapter:
         )
 
 
-def _wait(tab: SafariTab, predicate: Callable[[dict], bool], seconds: float = 8) -> dict:
+def _wait(tab: SafariTab, predicate: Callable[[dict], bool],
+          seconds: float = DEFAULT_CONFIRM_TIMEOUT_SECONDS,
+          poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS) -> dict:
     deadline = time.monotonic() + seconds
     while True:
         state = tab.read()
         if predicate(state) or time.monotonic() >= deadline:
             return state
-        time.sleep(0.2)
+        time.sleep(poll_interval)
 
 
 def _navigate(tab: SafariTab, binding: Any) -> bool:
     state = tab.read()
     if _matches(state, binding):
         return False
-    if (state["blocked"] or (state["value"] or "").strip()
-            or (state["composer_count"] and state["value"] is None)):
-        raise RuntimeError("Safari has an open dialog or an unsent or unreadable draft.")
+    if state["blocked"]:
+        raise RuntimeError("Safari has an open dialog.")
     projects = [p for p in state["projects"] if p["title"] == binding.project_title]
     # The Projects sidebar may paginate. Expand only its own list.
     for _ in range(12):
@@ -254,7 +270,7 @@ def _navigate(tab: SafariTab, binding: Any) -> bool:
     if not targets:
         tab.call(
             "(()=>{if(location.href!==" + json.dumps(state["url"])
-            + "||blocked||value()?.trim())throw Error('Page changed or contains a draft');"
+            + "||blocked)throw Error('Page changed');"
             "const p=projects.filter(p=>p.id===" + json.dumps(project_id)
             + "&&p.title===" + json.dumps(binding.project_title)
             + ");if(p.length!==1||blocked)throw Error('Project changed');"
@@ -267,7 +283,7 @@ def _navigate(tab: SafariTab, binding: Any) -> bool:
     conversation_id = next(iter(targets))
     tab.call(
         "(()=>{if(location.href!==" + json.dumps(state["url"])
-            + "||blocked||value()?.trim())throw Error('Page changed or contains a draft');"
+            + "||blocked)throw Error('Page changed');"
         "const found=links.filter(l=>l.identity.join('/')==="
         + json.dumps(project_id + "/" + conversation_id)
         + "&&l.title===" + json.dumps(binding.chat_title)
@@ -340,21 +356,65 @@ class SafariOperations:
                 "marker_text_candidate_count": sum(bool(marker_text and marker_text in m["text"]) for m in messages)}
 
     def paste(self) -> dict:
+        result = {
+            "pasted": False, "method": "safari_insert_text", "error": None,
+            "readback_matches": False, "set_value_errors": [], "draft_overwritten": False,
+            "draft_length": 0, "send_enabled": False, "clipboard_used": False,
+        }
         try:
-            if not self.staged:
+            if self.staged is None:
                 raise RuntimeError("No feedback staged.")
             expected = self.staged.rstrip("\n")
-            self._action(
-                "if(value()===null||value().trim()||busy)throw Error('Composer contains a draft or is busy');"
-                "composer.focus();return document.execCommand('insertText',false," + json.dumps(expected) + ");"
-            )
-            state = _wait(self.tab, lambda s: s["value"] == expected and s["send"], 4)
+            state = self.tab.read()
             self._check(state)
-            if state["value"] != expected or not state["send"]:
-                raise RuntimeError("The composer did not read back the exact feedback with Send enabled.")
-            return {"pasted": True, "method": "safari_insert_text", "error": None, "readback_matches": True}
+            draft = state["value"]
+            if draft.strip() and not _value_matches(draft, expected):
+                result.update(draft_overwritten=True, draft_length=len(draft))
+
+            # Match the Mac adapter: replace the current draft, verify exact
+            # readback, and retry the write once if the text did not land.
+            for _ in range(2):
+                if _value_matches(state["value"], expected):
+                    result["readback_matches"] = True
+                    break
+                try:
+                    self._action(
+                        "if(value()!==" + json.dumps(state["value"]) + ")throw Error('Composer changed');"
+                        "composer.focus();"
+                        "const range=document.createRange();range.selectNodeContents(composer);"
+                        "const selection=getSelection();selection.removeAllRanges();selection.addRange(range);"
+                        "return document.execCommand('insertText',false," + json.dumps(expected) + ");"
+                    )
+                except Exception as exc:
+                    # The Apple Event can fail after insertion. Exact readback
+                    # is authoritative, as it is after an AXValue write.
+                    result["set_value_errors"].append(str(exc))
+                state = _wait(
+                    self.tab, lambda s: _value_matches(s.get("value") or "", expected),
+                    READBACK_TIMEOUT_SECONDS, READBACK_POLL_SECONDS,
+                )
+                self._check(state)
+                if _value_matches(state["value"], expected):
+                    result["readback_matches"] = True
+                    break
+            if not result["readback_matches"]:
+                raise RuntimeError("composer_value_mismatch: the composer did not read back the exact message.")
+
+            result.update(
+                pasted=True, send_enabled=state["send"],
+                recovered_after_input_error=bool(result["set_value_errors"]),
+            )
+            # The verified paste is complete even if waiting for Send fails.
+            # The shared submission service will independently inspect it.
+            try:
+                state = _wait(self.tab, lambda s: s["send"], DEFAULT_SEND_ENABLE_TIMEOUT_SECONDS)
+                self._check(state)
+                result["send_enabled"] = state["send"]
+            except Exception as exc:
+                result["send_observation_error"] = str(exc)
         except Exception as exc:
-            return {"pasted": False, "method": "safari_insert_text", "error": str(exc)}
+            result["error"] = str(exc)
+        return result
 
     def press_send(self, app_name: str, path: str) -> dict:
         try:
@@ -397,7 +457,8 @@ class SafariOperations:
         if not submission_marker_text:
             return {**base, "ok": False, "reason_code": "safari_marker_missing"}
         last = None
-        stable_since = None
+        same_count = 0
+        stable_polls = max(2, math.ceil(max(stable_seconds, 0.0) / DEFAULT_CAPTURE_POLL_INTERVAL_SECONDS) + 1)
         missing = 0
         while True:
             if should_stop and should_stop():
@@ -420,7 +481,7 @@ class SafariOperations:
                                      "if(button.length===1)button[0].click();return true;")
                     except Exception:
                         pass
-                if missing >= 10:
+                if missing >= DEFAULT_ANCHOR_MISSING_POLLS:
                     return {**base, "ok": False, "reason_code": "safari_marker_not_found"}
             else:
                 missing = 0
@@ -433,14 +494,14 @@ class SafariOperations:
                             response_candidate_path="safari:reply:" + turn["id"],
                             candidate_count=1 if reply else 0)
                 if turn["state"] == "complete" and turn["footer"] and reply.strip() and not state["busy"]:
-                    now = time.monotonic()
-                    if (turn["id"], reply) != last:
-                        last, stable_since = (turn["id"], reply), now
-                    elif now - stable_since >= stable_seconds:
+                    key = (turn["id"], reply)
+                    same_count = same_count + 1 if key == last else 1
+                    last = key
+                    if same_count >= stable_polls:
                         return _finished_capture(base, reply, require_sentinel_response)
                 else:
-                    last, stable_since = None, None
-            time.sleep(1)
+                    last, same_count = None, 0
+            time.sleep(DEFAULT_CAPTURE_POLL_INTERVAL_SECONDS)
 
 
 def _finished_capture(base: dict, reply: str, require_sentinel: bool) -> dict:
@@ -461,10 +522,10 @@ def _finished_capture(base: dict, reply: str, require_sentinel: bool) -> dict:
     return {**result, "ok": True, "reason_code": "response_stable", "sentinel_state": "sentinel_pending"}
 
 
-def safari_navigation_service(run_id, binding, lease_context, *, app_name, ledger):
+def safari_navigation_service(run_id, binding, lease_context, *, app_name, ledger, tab=None):
     from agent.supervision_services import NavigationAttemptResult
     try:
-        moved = _navigate(SafariTab(), binding)
+        moved = _navigate(tab or SafariTab(), binding)
         return NavigationAttemptResult(ok=True, outcome="safari_chat_opened" if moved else "safari_already_open",
                                        action_posted=moved, navigator_confirmed=True)
     except Exception as exc:
@@ -473,25 +534,25 @@ def safari_navigation_service(run_id, binding, lease_context, *, app_name, ledge
                                        error_message=str(exc))
 
 
-def _operations(run_id, ledger):
+def _operations(run_id, ledger, tab=None):
     from agent.run_services import get_run_destination_binding
     binding = get_run_destination_binding(run_id, ledger=ledger).binding
     if binding is None:
         raise RuntimeError("Safari handoff requires a bound project and chat.")
-    return SafariOperations(binding)
+    return SafariOperations(binding, tab)
 
 
-def safari_submit_service(run_id, run, app_name, *, approval_mode, ledger, should_stop=None):
+def safari_submit_service(run_id, run, app_name, *, approval_mode, ledger, should_stop=None, tab=None):
     from agent.chatgpt_services import submit_feedback_to_chatgpt_service
-    ops = _operations(run_id, ledger)
+    ops = _operations(run_id, ledger, tab)
     return submit_feedback_to_chatgpt_service(run_id, run, app_name=app_name, approval_mode=approval_mode,
                                                ledger=ledger, should_stop=should_stop, **ops.submit_kwargs())
 
 
 def safari_capture_service(run_id, run, app_name, timeout_seconds, stable_seconds, *,
-                           require_sentinel_response, ledger, should_stop=None):
+                           require_sentinel_response, ledger, should_stop=None, tab=None):
     from agent.chatgpt_services import capture_chatgpt_response_service
-    ops = _operations(run_id, ledger)
+    ops = _operations(run_id, ledger, tab)
     return capture_chatgpt_response_service(run_id, app_name=app_name, stable_seconds=stable_seconds,
                                             require_sentinel_response=require_sentinel_response,
                                             ledger=ledger, should_stop=should_stop,
@@ -500,5 +561,11 @@ def safari_capture_service(run_id, run, app_name, timeout_seconds, stable_second
 
 def safari_target_services():
     from agent.chatgpt_target import CHATGPT_TARGET_SAFARI, ChatGPTTargetServices
-    return ChatGPTTargetServices(CHATGPT_TARGET_SAFARI, safari_submit_service, safari_capture_service,
-                                 SafariDestinationAdapter, safari_navigation_service)
+    tab = SafariTab()
+    return ChatGPTTargetServices(
+        CHATGPT_TARGET_SAFARI,
+        partial(safari_submit_service, tab=tab),
+        partial(safari_capture_service, tab=tab),
+        partial(SafariDestinationAdapter, tab=tab),
+        partial(safari_navigation_service, tab=tab),
+    )

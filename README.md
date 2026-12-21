@@ -73,10 +73,11 @@ python -m agent.local_server --port 0 --chatgpt-app safari
 
 Select the exact project and chat titles in the dashboard as usual. For
 multiple runs, Crax navigates the selected Safari tab to each bound chat as
-part of the existing serialized handoff. Keep the sidebar available and the
-composer free of unrelated drafts.
+part of the existing serialized handoff. Keep the sidebar available. Crax replaces the composer draft during the handoff,
+as it does in the Mac app.
 
-By default Crax uses the current tab of Safari's front browser window.
+By default Crax uses the current tab of Safari's front browser window and
+keeps that window and tab for the entire handoff.
 To keep another Safari window available for normal browsing, pin the dedicated
 window by its ID:
 
